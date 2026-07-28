@@ -88,11 +88,30 @@ client.on('message', async (msg) => {
         } catch (_) { }
 
         let content = (msg.hasMedia && MEDIA_TYPES.has(msg.type)) ? '' : (msg.body || '');
-        const makeMediaRef = (qMsg) => {
+        const makeMediaRef = async (qMsg) => {
             const EXT_MAP = { image: 'jpeg', video: 'mp4', audio: 'ogg', ptt: 'ogg', voice: 'ogg', sticker: 'webp', document: 'bin' };
             const ext = EXT_MAP[qMsg.type] || 'bin';
             const ts = Math.floor(qMsg.timestamp || Date.now() / 1000);
-            return `[Media: media/${qMsg.type}_${ts}.${ext}]`;
+            let filename = `${qMsg.type}_${ts}.${ext}`;
+
+            try {
+                let serializedId = qMsg.id && (qMsg.id._serialized || qMsg.id.$1);
+                if (!serializedId && qMsg.id) {
+                    serializedId = [qMsg.id.fromMe, qMsg.id.remote, qMsg.id.id, qMsg.id.participant]
+                        .filter(x => x !== undefined && x !== null).join('_');
+                }
+                if (serializedId) {
+                    const actualName = await client.pupPage.evaluate((msgId) => {
+                        if (!msgId) return null;
+                        const msgModel = window.require('WAWebCollections').Msg.get(msgId);
+                        return msgModel ? msgModel.filename : null;
+                    }, serializedId);
+                    if (actualName) filename = actualName;
+                }
+            } catch (e) {}
+
+            const safeFilename = filename.replace(/[^a-z0-9 _.-]/gi, '_');
+            return `[Media: media/${safeFilename}]`;
         };
 
         try {
@@ -122,7 +141,7 @@ client.on('message', async (msg) => {
                     const qMsgData = quotedMsg._data || {};
                     if (MEDIA_MSG_TYPES.has(quotedMsg.type)) {
                         const caption = qMsgData.caption || quotedMsg.caption || '';
-                        const mediaRef = makeMediaRef(quotedMsg);
+                        const mediaRef = await makeMediaRef(quotedMsg);
                         qBody = caption ? `${caption} ${mediaRef}` : mediaRef;
                     } else {
                         const qBodyText = quotedMsg.body || qMsgData.body || '';
@@ -152,8 +171,37 @@ client.on('message', async (msg) => {
                         }
                         if (MEDIA_MSG_TYPES_FB.has(rawQMsg.type)) {
                             const ext = EXT_MAP[rawQMsg.type] || 'bin';
-                            const ts = Math.floor(rawQMsg.t || rawQMsg.timestamp || 0);
-                            const mediaRef = `[Media: media/${rawQMsg.type}_${ts}.${ext}]`;
+                            const stanzaId = rawData.quotedStanzaID || null;
+
+                            let filename = null;
+                            let mimeExt = null;
+                            if (stanzaId) {
+                                try {
+                                    const result = await client.pupPage.evaluate((sid) => {
+                                        const models = window.require('WAWebCollections').Msg.models;
+                                        const m = models.find(x => x.id && x.id.id === sid);
+                                        if (!m) return null;
+                                        return { filename: m.filename || null, mimetype: m.mimetype || null };
+                                    }, stanzaId);
+                                    if (result) {
+                                        filename = result.filename || null;
+                                        if (!filename && result.mimetype) {
+                                            mimeExt = result.mimetype.split('/')[1]?.split(';')[0] || ext;
+                                        }
+                                    }
+                                } catch (_) {}
+                            }
+
+                            let displayName;
+                            if (filename) {
+                                displayName = filename.replace(/[^a-z0-9 _.-]/gi, '_');
+                            } else {
+                                const ts = Math.floor(rawQMsg.t || rawQMsg.timestamp || Date.now() / 1000);
+                                displayName = `${rawQMsg.type}_${ts}.${mimeExt || ext}`;
+                                displayName = displayName.replace(/[^a-z0-9 _.-]/gi, '_');
+                            }
+
+                            const mediaRef = `[Media: media/${displayName}]`;
                             const caption = rawQMsg.caption || '';
                             qBody = caption ? `${caption} ${mediaRef}` : mediaRef;
                         } else {
@@ -252,11 +300,30 @@ client.on('message_create', async (msg) => {
         const timestamp = new Date(msg.timestamp * 1000).toLocaleString('en-IN');
         let content = (msg.hasMedia && MEDIA_TYPES.has(msg.type)) ? '' : (msg.body || '');
 
-        const makeMediaRef = (qMsg) => {
+        const makeMediaRef = async (qMsg) => {
             const EXT_MAP = { image: 'jpeg', video: 'mp4', audio: 'ogg', ptt: 'ogg', voice: 'ogg', sticker: 'webp', document: 'bin' };
             const ext = EXT_MAP[qMsg.type] || 'bin';
             const ts = Math.floor(qMsg.timestamp || Date.now() / 1000);
-            return `[Media: media/${qMsg.type}_${ts}.${ext}]`;
+            let filename = `${qMsg.type}_${ts}.${ext}`;
+
+            try {
+                let serializedId = qMsg.id && (qMsg.id._serialized || qMsg.id.$1);
+                if (!serializedId && qMsg.id) {
+                    serializedId = [qMsg.id.fromMe, qMsg.id.remote, qMsg.id.id, qMsg.id.participant]
+                        .filter(x => x !== undefined && x !== null).join('_');
+                }
+                if (serializedId) {
+                    const actualName = await client.pupPage.evaluate((msgId) => {
+                        if (!msgId) return null;
+                        const msgModel = window.require('WAWebCollections').Msg.get(msgId);
+                        return msgModel ? msgModel.filename : null;
+                    }, serializedId);
+                    if (actualName) filename = actualName;
+                }
+            } catch (e) {}
+
+            const safeFilename = filename.replace(/[^a-z0-9 _.-]/gi, '_');
+            return `[Media: media/${safeFilename}]`;
         };
         try {
             const rawData = msg._data || {};
@@ -285,7 +352,7 @@ client.on('message_create', async (msg) => {
                     const qMsgData = quotedMsg._data || {};
                     if (MEDIA_MSG_TYPES.has(quotedMsg.type)) {
                         const caption = qMsgData.caption || quotedMsg.caption || '';
-                        const mediaRef = makeMediaRef(quotedMsg);
+                        const mediaRef = await makeMediaRef(quotedMsg);
                         qBody = caption ? `${caption} ${mediaRef}` : mediaRef;
                     } else {
                         const qBodyText = quotedMsg.body || qMsgData.body || '';
@@ -315,8 +382,37 @@ client.on('message_create', async (msg) => {
                         }
                         if (MEDIA_MSG_TYPES_FB.has(rawQMsg.type)) {
                             const ext = EXT_MAP[rawQMsg.type] || 'bin';
-                            const ts = Math.floor(rawQMsg.t || rawQMsg.timestamp || 0);
-                            const mediaRef = `[Media: media/${rawQMsg.type}_${ts}.${ext}]`;
+                            const stanzaId = rawData.quotedStanzaID || null;
+
+                            let filename = null;
+                            let mimeExt = null;
+                            if (stanzaId) {
+                                try {
+                                    const result = await client.pupPage.evaluate((sid) => {
+                                        const models = window.require('WAWebCollections').Msg.models;
+                                        const m = models.find(x => x.id && x.id.id === sid);
+                                        if (!m) return null;
+                                        return { filename: m.filename || null, mimetype: m.mimetype || null };
+                                    }, stanzaId);
+                                    if (result) {
+                                        filename = result.filename || null;
+                                        if (!filename && result.mimetype) {
+                                            mimeExt = result.mimetype.split('/')[1]?.split(';')[0] || ext;
+                                        }
+                                    }
+                                } catch (_) {}
+                            }
+
+                            let displayName;
+                            if (filename) {
+                                displayName = filename.replace(/[^a-z0-9 _.-]/gi, '_');
+                            } else {
+                                const ts = Math.floor(rawQMsg.t || rawQMsg.timestamp || Date.now() / 1000);
+                                displayName = `${rawQMsg.type}_${ts}.${mimeExt || ext}`;
+                                displayName = displayName.replace(/[^a-z0-9 _.-]/gi, '_');
+                            }
+
+                            const mediaRef = `[Media: media/${displayName}]`;
                             const caption = rawQMsg.caption || '';
                             qBody = caption ? `${caption} ${mediaRef}` : mediaRef;
                         } else {

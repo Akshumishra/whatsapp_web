@@ -1,6 +1,7 @@
 'use strict';
 
 const { Client, LocalAuth } = require('whatsapp-web.js');
+const logger = require('./logger');
 const qrcode = require('qrcode-terminal');
 const fs = require('fs');
 const path = require('path');
@@ -16,13 +17,13 @@ client.on('qr', (qr) => {
 });
 
 client.on('ready', () => {
-    console.log(`Client is ready! Send "${COMMAND_NAME}" in a group to start export.`);
+    logger.info(`Client is ready! Send "${COMMAND_NAME}" in a group to start export.`);
 });
 
 client.on('message_create', async (msg) => {
     if (msg.body !== COMMAND_NAME) return;
     const chatId = msg.fromMe ? msg.to : msg.from;
-    console.log(`\nCommand received for chat ID: ${chatId}`);
+    logger.info(`\nCommand received for chat ID: ${chatId}`);
     let chatInfo;
     try {
         chatInfo = await client.pupPage.evaluate((chatId) => {
@@ -35,19 +36,19 @@ client.on('message_create', async (msg) => {
             };
         }, chatId);
     } catch (e) {
-        console.error('Failed to resolve chat info:', e.message);
+        logger.error('Failed to resolve chat info:', e.message);
         return;
     }
     if (!chatInfo || !chatInfo.isGroup) {
-        console.log('Not a group chat, ignoring.');
+        logger.info('Not a group chat, ignoring.');
         return;
     }
-    console.log(`Starting export for group: "${chatInfo.name}"`);
+    logger.info(`Starting export for group: "${chatInfo.name}"`);
     const safeGroupName = chatInfo.name.replace(/[^a-z0-9 _-]/gi, '_').trim() || 'group_export';
     const exportDir = path.join(EXPORT_DIR_PATH, safeGroupName);
     const mediaDir = path.join(exportDir, 'media');
     fs.mkdirSync(mediaDir, { recursive: true });
-    console.log('Fetching messages and downloading media (this may take a while)...');
+    logger.info('Fetching messages and downloading media (this may take a while)...');
     let processedMessages;
     try {
         processedMessages = await client.pupPage.evaluate(async (chatId, mediaTypesList) => {
@@ -94,15 +95,24 @@ client.on('message_create', async (msg) => {
                         qSenderWid = qMsg.author?._serialized || qMsg.from?._serialized || qMsg.author || qMsg.from || '';
                         isFromMe = qMsg.id && qMsg.id.fromMe;
                         if (MEDIA_MSG_TYPES.has(qMsg.type)) {
-                            const qTs = Math.floor(qMsg.timestamp || 0);
-                            const qExt = EXT_MAP[qMsg.type] || 'bin';
-                            const mediaRef = `[Media: media/${qMsg.type}_${qTs}.${qExt}]`;
+                            let mediaFilename;
+                            if (qMsg.filename) {
+                                mediaFilename = qMsg.filename.replace(/[^a-z0-9 _.-]/gi, '_');
+                            } else {
+                                const qExt = (qMsg.mimetype ? qMsg.mimetype.split('/')[1]?.split(';')[0] : null)
+                                    || EXT_MAP[qMsg.type]
+                                    || 'bin';
+                                const qTs = Math.floor(qMsg.timestamp || qMsg.t || Date.now() / 1000);
+                                mediaFilename = `${qMsg.type}_${qTs}.${qExt}`;
+                            }
+                            const mediaRef = `[Media: media/${mediaFilename}]`;
                             const caption = qMsg.caption || '';
                             qBodyText = caption ? `${caption} ${mediaRef}` : mediaRef;
                         } else {
                             qBodyText = qMsg.body || qMsg.caption || '';
                         }
                         qType = qMsg.type || 'media';
+
                     } else if (m.msgContextInfo && m.msgContextInfo.quotedMessage) {
                         hasQuote = true;
                         qSenderWid = m.msgContextInfo.participant || m.quotedParticipant || '';
@@ -177,10 +187,10 @@ client.on('message_create', async (msg) => {
             return results;
         }, chatId, [...MEDIA_TYPES]);
     } catch (e) {
-        console.error('Failed during message/media fetch:', e.message);
+        logger.error('Failed during message/media fetch:', e.message);
         return;
     }
-    console.log(`Fetched ${processedMessages.length} messages. Writing files...`);
+    logger.info(`Fetched ${processedMessages.length} messages. Writing files...`);
     let chatText = `Chat Export: ${chatInfo.name}\nExported on: ${new Date().toLocaleString('en-IN')}\nTotal messages: ${processedMessages.length}\n`;
     chatText += '='.repeat(60) + '\n\n';
 
@@ -206,11 +216,11 @@ client.on('message_create', async (msg) => {
                 filename = filename.replace(/[^a-z0-9 _.-]/gi, '_');
                 const filePath = path.join(mediaDir, filename);
                 fs.writeFileSync(filePath, m.mediaData.data, 'base64');
-                console.log(`  Saved media: ${filename}`);
+                logger.info(`  Saved media: ${filename}`);
                 content += `[Media: media/${filename}]`;
             } else {
                 const reason = m.mediaData?.error || 'unknown';
-                console.warn(`  Media unavailable for [${m.type}]: ${reason}`);
+                logger.warn(`  Media unavailable for [${m.type}]: ${reason}`);
                 content += `[Media: unavailable]`;
             }
         }
@@ -222,11 +232,11 @@ client.on('message_create', async (msg) => {
 
     const textFilePath = path.join(exportDir, `${safeGroupName}_chat.txt`);
     fs.writeFileSync(textFilePath, chatText, 'utf8');
-    console.log(`\nExport complete!`);
-    console.log(`Folder : ${exportDir}`);
-    console.log(`Media  : ${mediaDir}`);
-    console.log(`Chat   : ${path.basename(textFilePath)}`);
-    console.log(`Messages: ${processedMessages.length}`);
+    logger.info(`\nExport complete!`);
+    logger.info(`Folder : ${exportDir}`);
+    logger.info(`Media  : ${mediaDir}`);
+    logger.info(`Chat   : ${path.basename(textFilePath)}`);
+    logger.info(`Messages: ${processedMessages.length}`);
 });
 
 client.initialize();
