@@ -1,9 +1,12 @@
 'use strict';
-const { Client, LocalAuth } = require('whatsapp-web.js');
+require('dotenv').config();
+const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
+const express = require('express');
 const logger = require('./logger');
 const qrcode = require('qrcode-terminal');
 const fs = require('fs');
 const path = require('path');
+const mailer = require('./mailer');
 
 const { EXPORT_DIR_PATH: EXPORTS_DIR, COMMAND_NAME, MEDIA_TYPES } = require('./constants');
 
@@ -63,7 +66,6 @@ async function makeMediaRef(qMsg) {
             if (actualName) filename = actualName;
         }
     } catch (e) {
-        // ignore and fallback
     }
 
     const safeFilename = filename.replace(/[^a-z0-9 _.-]/gi, '_');
@@ -132,7 +134,6 @@ async function resolveQuote(msg) {
                 const EXT_MAP_LOCAL = { image: 'jpeg', video: 'mp4', audio: 'ogg', ptt: 'ogg', voice: 'ogg', sticker: 'webp', document: 'bin' };
                 const ext = EXT_MAP[rawQMsg.type] || 'bin';
 
-                // Try to find the quoted message by its stanza ID directly in WhatsApp memory
                 let filename = null;
                 let mimeExt = null;
                 if (stanzaId) {
@@ -371,7 +372,6 @@ async function runExport(msg) {
                         qSenderWid = qMsg.author?._serialized || qMsg.from?._serialized || qMsg.author || qMsg.from || '';
                         isFromMe = qMsg.id && qMsg.id.fromMe;
                         if (MEDIA_MSG_TYPES.has(qMsg.type)) {
-                            // Prefer the real filename; fall back to mimetype-derived extension, then type+timestamp
                             let mediaFilename;
                             if (qMsg.filename) {
                                 mediaFilename = qMsg.filename.replace(/[^a-z0-9 _.-]/gi, '_');
@@ -532,19 +532,69 @@ const client = new Client({
     }
 });
 
-client.on('qr', (qr) => {
+let qrReminderTimer = null;
+const QR_REMINDER_INTERVAL_MS = 30 * 60 * 1000;
+let hasSentInitialQrAlert = false;
+
+client.on('qr', async (qr) => {
     logger.info('Scan the QR code below to log in:\n');
     qrcode.generate(qr, { small: true });
+
+    if (!hasSentInitialQrAlert) {
+        try {
+            await mailer.sendAuthRequiredAlert();
+            hasSentInitialQrAlert = true;
+        } catch (e) {
+            logger.warn('Could not send QR email:', e.message);
+        }
+    }
+
+    if (!qrReminderTimer) {
+        qrReminderTimer = setInterval(async () => {
+            logger.info('QR reminder: sending email...');
+            await mailer.sendAuthReminderAlert();
+        }, QR_REMINDER_INTERVAL_MS);
+    }
 });
 
 client.on('ready', async () => {
+    if (qrReminderTimer) {
+        clearInterval(qrReminderTimer);
+        qrReminderTimer = null;
+        await mailer.sendAuthSuccess();
+    }
     logger.info('\nClient is ready!');
     logger.info('  • All messages are automatically appended to their chat history files.');
     logger.info(`  • Send "${COMMAND_NAME}" in any chat to trigger a full history export.\n`);
 });
 
+client.on('disconnected', async (reason) => {
+    logger.warn(`WhatsApp disconnected: ${reason}`);
+    await mailer.sendDisconnectAlert(reason);
+    
+    try {
+        logger.info('Destroying client to release file locks...');
+        await client.destroy();
+    } catch (e) {
+        logger.warn('Error destroying client:', e.message);
+    }
+    
+    try {
+        const authPath = path.join(__dirname, '.wwebjs_auth');
+        if (fs.existsSync(authPath)) {
+            logger.info('Deleting corrupted session cache...');
+            fs.rmSync(authPath, { recursive: true, force: true });
+        }
+    } catch (e) {
+        logger.error('Failed to delete session cache:', e.message);
+    }
+    
+    logger.info('Exiting process to allow PM2 to cleanly restart.');
+    process.exit(1);
+});
+
 client.on('message', async (msg) => {
-    if (msg.body === COMMAND_NAME) {
+    if (msg.body && msg.body.trim() === COMMAND_NAME) {
         try {
             await runExport(msg);
         } catch (err) {
@@ -563,7 +613,7 @@ client.on('message', async (msg) => {
 client.on('message_create', async (msg) => {
     if (!msg.fromMe) return;
 
-    if (msg.body === COMMAND_NAME) {
+    if (msg.body && msg.body.trim() === COMMAND_NAME) {
         try {
             await runExport(msg);
         } catch (err) {
@@ -579,4 +629,71 @@ client.on('message_create', async (msg) => {
     }
 });
 
+process.on('uncaughtException', async (err) => {
+    logger.error('Uncaught exception:', err.stack || err.message);
+    await mailer.sendCrashAlert(err.stack || err.message);
+    process.exit(1);
+});
+
+process.on('unhandledRejection', async (reason) => {
+    const msg = reason instanceof Error ? reason.stack : String(reason);
+    if (msg.includes('Execution context was destroyed')) {
+        logger.warn('Puppeteer context destroyed (likely WhatsApp page reload). Ignoring.');
+        return;
+    }
+    
+    logger.error('Unhandled promise rejection:', msg);
+    await mailer.sendCrashAlert(`Unhandled Rejection:\n${msg}`);
+});
+
 client.initialize();
+
+const app = express();
+app.use(express.json());
+
+const authenticateAPI = (req, res, next) => {
+    const apiKey = req.headers['x-api-key'];
+    const validKey = process.env.API_SECRET_KEY;
+
+    if (!validKey) {
+        logger.error('API_SECRET_KEY is not set in .env file!');
+        return res.status(500).json({ error: 'Server configuration error' });
+    }
+
+    if (!apiKey || apiKey !== validKey) {
+        logger.warn(`Failed API login attempt with key: ${apiKey}`);
+        return res.status(401).json({ error: 'Unauthorized: Invalid API Key' });
+    }
+    next();
+};
+
+app.post('/api/send', authenticateAPI, async (req, res) => {
+    const { doc, phone, message } = req.body;
+
+    if (!phone) {
+        return res.status(400).json({ error: 'Phone number is required' });
+    }
+    
+    const formattedPhone = `${phone}@c.us`;
+
+    try {
+        if (doc) {
+            const media = await MessageMedia.fromUrl(doc);
+            await client.sendMessage(formattedPhone, media, { caption: message || '' });
+        } else {
+            await client.sendMessage(formattedPhone, message || '');
+        }
+        
+        logger.info(`API sent a message to ${phone}`);
+        res.json({ success: true, message: "Sent successfully!" });
+    } catch (error) {
+        logger.error(`API failed to send message to ${phone}: ${error.message}`);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+    logger.info(`Express API is running on port ${PORT}`);
+});
+
