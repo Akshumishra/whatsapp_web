@@ -1,4 +1,5 @@
-const EXPORT_DIR_PATH = 'D:\\Developer\\Akshita\\AIOrder';
+// const EXPORT_DIR_PATH = 'D:\\Developer\\Akshita\\AIOrder';
+const EXPORT_DIR_PATH = 'E:\\AI_Orders';
 const COMMAND_NAME = '!exportChat';
 const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'document', 'ptt', 'sticker', 'gif']);
 const LOG_LEVELS = {
