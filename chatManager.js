@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const mailer = require('./mailer');
 
-const { EXPORT_DIR_PATH: EXPORTS_DIR, COMMAND_NAME, MEDIA_TYPES } = require('./constants');
+const { EXPORT_DIR_PATH: EXPORTS_DIR, COMMAND_NAME, MEDIA_TYPES, API_PAYLOAD_LIMIT } = require('./constants');
 
 const chatNamesCache = {};
 
@@ -514,6 +514,7 @@ async function runExport(msg) {
     logger.info(`Chat    : ${path.basename(textFilePath)}`);
     logger.info(`Messages: ${processedMessages.length}`);
 }
+let isClientReady = false;
 
 const client = new Client({
     authStrategy: new LocalAuth(),
@@ -558,6 +559,7 @@ client.on('qr', async (qr) => {
 });
 
 client.on('ready', async () => {
+    isClientReady = true;
     if (qrReminderTimer) {
         clearInterval(qrReminderTimer);
         qrReminderTimer = null;
@@ -569,6 +571,7 @@ client.on('ready', async () => {
 });
 
 client.on('disconnected', async (reason) => {
+    isClientReady = false;
     logger.warn(`WhatsApp disconnected: ${reason}`);
     await mailer.sendDisconnectAlert(reason);
     
@@ -646,54 +649,25 @@ process.on('unhandledRejection', async (reason) => {
     await mailer.sendCrashAlert(`Unhandled Rejection:\n${msg}`);
 });
 
-client.initialize();
+try {
+    client.initialize();
+} catch (initErr) {
+    logger.error(`Fatal error initializing WhatsApp client: ${initErr.message}`);
+}
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: API_PAYLOAD_LIMIT }));
+app.use(express.urlencoded({ limit: API_PAYLOAD_LIMIT, extended: true }));
 
-const authenticateAPI = (req, res, next) => {
-    const apiKey = req.headers['x-api-key'];
-    const validKey = process.env.API_SECRET_KEY;
+const sendRoute = require('./api/send');
 
-    if (!validKey) {
-        logger.error('API_SECRET_KEY is not set in .env file!');
-        return res.status(500).json({ error: 'Server configuration error' });
-    }
-
-    if (!apiKey || apiKey !== validKey) {
-        logger.warn(`Failed API login attempt with key: ${apiKey}`);
-        return res.status(401).json({ error: 'Unauthorized: Invalid API Key' });
-    }
-    next();
-};
-
-app.post('/api/send', authenticateAPI, async (req, res) => {
-    const { doc, phone, message } = req.body;
-
-    if (!phone) {
-        return res.status(400).json({ error: 'Phone number is required' });
-    }
-    
-    const formattedPhone = `${phone}@c.us`;
-
-    try {
-        if (doc) {
-            const media = await MessageMedia.fromUrl(doc);
-            await client.sendMessage(formattedPhone, media, { caption: message || '' });
-        } else {
-            await client.sendMessage(formattedPhone, message || '');
-        }
-        
-        logger.info(`API sent a message to ${phone}`);
-        res.json({ success: true, message: "Sent successfully!" });
-    } catch (error) {
-        logger.error(`API failed to send message to ${phone}: ${error.message}`);
-        res.status(500).json({ success: false, error: error.message });
-    }
-});
-
+app.use('/api/send', sendRoute(client, () => isClientReady));
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-    logger.info(`Express API is running on port ${PORT}`);
-});
 
+try {
+    app.listen(PORT, () => {
+        logger.info(`Express API is running on port ${PORT}`);
+    });
+} catch (serverErr) {
+    logger.error(`Fatal error starting Express server: ${serverErr.message}`);
+}
