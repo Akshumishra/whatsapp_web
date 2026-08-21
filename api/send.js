@@ -84,8 +84,22 @@ module.exports = (client, checkIsClientReady) => {
                 logTarget = `group ${groupId}`;
             } else {
                 console.log(`[DEBUG] Using phone: ${phone}`);
-                targetId = `${phone}@c.us`;
+                const sanitizedPhone = String(phone).replace(/[^\d]/g, '');
+                if (!sanitizedPhone) {
+                    return res.status(400).json({ error: ERROR_MESSAGES.INVALID_PHONE });
+                }
+                console.log(`[DEBUG] Sanitized phone: ${sanitizedPhone}`);
+
+                const numberId = await client.getNumberId(sanitizedPhone);
+                if (!numberId) {
+                    return res.status(404).json({
+                        success: false,
+                        error: ERROR_MESSAGES.NUMBER_NOT_REGISTERED(phone)
+                    });
+                }
+                targetId = numberId._serialized;
                 logTarget = `number ${phone}`;
+                console.log(`[DEBUG] Resolved WhatsApp ID: ${targetId}`);
             }
 
             if (docBase64) {

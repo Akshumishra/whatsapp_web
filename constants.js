@@ -15,6 +15,8 @@ const ERROR_MESSAGES = {
     CONFIG_ERROR: 'Server configuration error: API_SECRET_KEY is missing',
     CLIENT_NOT_READY: 'WhatsApp client is still initializing, please wait until "Client is ready!" appears in logs.',
     MISSING_TARGET: 'Phone number, groupId, or groupName is required',
+    INVALID_PHONE: 'Invalid phone number. Use digits with country code',
+    NUMBER_NOT_REGISTERED: (phone) => `Phone number ${phone} is not registered on WhatsApp`,
     GROUP_FETCH_FAILED: 'Failed to fetch groups from WhatsApp. Internal client error.',
     MULTIPLE_GROUPS: (name, matches) => `Multiple groups found matching '${name}'. Please be more specific. Matches: ${matches}`,
     GROUP_NOT_FOUND: (name) => `Could not find any group matching name: ${name}`,
